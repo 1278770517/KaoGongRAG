@@ -194,7 +194,7 @@ async def ingest(
     if not write and not verify_only:
         return summary
     async with AsyncExitStack() as stack:
-        client = AsyncMilvusClient(uri="http://localhost:19530", timeout=30)
+        client = AsyncMilvusClient(uri="http://127.0.0.1:19532", timeout=30)
         stack.push_async_callback(client.close)
         if await client.has_collection(collection) and not verify_only:
             raise ValueError(

@@ -7,6 +7,8 @@ import uuid
 from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 
+from rag_service.categories import GK_SCOPE
+
 DDL = """
 CREATE TABLE IF NOT EXISTS rag_questions (
  question_id text PRIMARY KEY, question_version bigint NOT NULL,
@@ -22,6 +24,31 @@ ALTER TABLE rag_jobs ADD COLUMN IF NOT EXISTS claim_token text;
 ALTER TABLE rag_questions ADD COLUMN IF NOT EXISTS index_job text;
 ALTER TABLE rag_questions ALTER COLUMN question_version TYPE bigint;
 """
+
+# Preserve the meaning of the legacy exam label and rows without classification.
+_EXAM = """CASE WHEN COALESCE(payload->>'exam_category', 'gk') = '公基常识'
+                THEN 'gk' ELSE COALESCE(payload->>'exam_category', 'gk') END"""
+
+
+def category_filter(scope):
+    if scope is None:
+        return "", ()
+    predicates = [f"({_EXAM}) = %s"]
+    params = [scope.exam_category]
+    if scope.exam_category == "gk":
+        predicates.extend(
+            [
+                "COALESCE(payload->>'category_parent_id', 'gk') = 'gk'",
+                "payload->>'category_child_id' IS NULL",
+            ]
+        )
+    elif scope.category_parent_id is not None:
+        predicates.append("payload->>'category_parent_id' = %s")
+        params.append(scope.category_parent_id)
+    if scope.category_child_id is not None:
+        predicates.append("payload->>'category_child_id' = %s")
+        params.append(scope.category_child_id)
+    return " AND " + " AND ".join(predicates), tuple(params)
 
 
 class Repository:
@@ -137,21 +164,59 @@ class Repository:
                 (job_id,),
             )
 
-    async def hydrate(self, ids, review=False):
+    async def hydrate(self, ids, review=False, *, scope=None):
         """一次批量读取已索引父题；默认仅 published，审核模式放宽状态过滤。"""
+        predicate, params = category_filter(scope)
         async with self.pool.connection() as conn:
             cursor = await conn.execute(
-                "SELECT payload FROM rag_questions WHERE question_id=ANY(%s) AND indexed AND (%s OR status='published')",
-                (list(ids), review),
+                "SELECT payload FROM rag_questions WHERE question_id=ANY(%s) "
+                "AND indexed AND (%s OR status='published')" + predicate,
+                (list(ids), review, *params),
             )
             return {row[0]["question_id"]: row[0] for row in await cursor.fetchall()}
+
+    async def sample_questions(self, limit, review=False, *, scope=GK_SCOPE):
+        """从符合可见性条件的父题中无放回抽样。"""
+        predicate, params = category_filter(scope)
+        async with self.pool.connection() as conn:
+            cursor = await conn.execute(
+                "SELECT payload FROM rag_questions "
+                "WHERE indexed AND (%s OR status='published') "
+                + predicate
+                + " ORDER BY random() LIMIT %s",
+                (review, *params, limit),
+            )
+            return [row[0] for row in await cursor.fetchall()]
 
     async def asset(self, asset_id, review=False):
         """按资源关联的父题检查可见性，防止绕过题目过滤直接取图。"""
         async with self.pool.connection() as conn:
             cursor = conn.cursor(row_factory=dict_row)
             await cursor.execute(
-                "SELECT a.asset_id,a.page,a.bbox FROM rag_assets a JOIN rag_questions q USING(question_id) WHERE asset_id=%s AND q.indexed AND (%s OR q.status='published') LIMIT 1",
+                """
+                SELECT a.asset_id,a.page,a.bbox
+                FROM rag_assets a JOIN rag_questions q USING(question_id)
+                WHERE a.asset_id=%s AND q.indexed
+                  AND (%s OR (
+                    q.status='published'
+                    AND NOT COALESCE(q.payload->'explanation_image_asset_ids' ? a.asset_id, false)
+                    AND (
+                        (
+                            COALESCE(q.payload->>'exam_category', 'gk') IN ('gk', '公基常识')
+                            AND NOT (q.payload ? 'stem_image_asset_ids')
+                        )
+                        OR q.payload->'stem_image_asset_ids' ? a.asset_id
+                        OR EXISTS (
+                            SELECT 1 FROM jsonb_array_elements(
+                                COALESCE(q.payload->'option_image_refs', '[]'::jsonb)
+                                || COALESCE(q.payload->'grouped_option_image_refs', '[]'::jsonb)
+                            ) AS ref
+                            WHERE ref->'image_asset_ids' ? a.asset_id
+                        )
+                    )
+                  ))
+                LIMIT 1
+                """,
                 (asset_id, review),
             )
             return await cursor.fetchone()

@@ -5,6 +5,42 @@
     "version": "0.1.0"
   },
   "paths": {
+    "/imports/paired": {
+      "post": {
+        "summary": "Import Paired",
+        "operationId": "import_paired_imports_paired_post",
+        "requestBody": {
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "$ref": "#/components/schemas/Body_import_paired_imports_paired_post"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/imports/pdf": {
       "post": {
         "summary": "Import Pdf",
@@ -83,6 +119,23 @@
         }
       }
     },
+    "/categories": {
+      "get": {
+        "summary": "Categories",
+        "description": "Return the stable exam, parent and child category tree.",
+        "operationId": "categories_categories_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        }
+      }
+    },
     "/health": {
       "get": {
         "summary": "Health",
@@ -103,7 +156,7 @@
     "/search": {
       "post": {
         "summary": "Search",
-        "description": "执行混合召回并设置整个请求截止时间；两路均失败时返回 503。",
+        "description": "混合召回后按配置重排；两路召回均失败时返回 503。",
         "operationId": "search_search_post",
         "requestBody": {
           "content": {
@@ -115,6 +168,105 @@
           },
           "required": true
         },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/questions/random": {
+      "get": {
+        "summary": "Random Questions",
+        "description": "随机抽取题目，即使在本地审核模式下也仅返回练习字段。",
+        "operationId": "random_questions_questions_random_get",
+        "parameters": [
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 50,
+              "minimum": 1,
+              "default": 10,
+              "title": "Limit"
+            }
+          },
+          {
+            "name": "review",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "default": false,
+              "title": "Review"
+            }
+          },
+          {
+            "name": "exam_category",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Exam Category"
+            }
+          },
+          {
+            "name": "category_parent_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Category Parent Id"
+            }
+          },
+          {
+            "name": "category_child_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Category Child Id"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "description": "Successful Response",
@@ -236,6 +388,53 @@
   },
   "components": {
     "schemas": {
+      "Body_import_paired_imports_paired_post": {
+        "properties": {
+          "question_file": {
+            "type": "string",
+            "contentMediaType": "application/octet-stream",
+            "title": "Question File"
+          },
+          "answer_file": {
+            "type": "string",
+            "contentMediaType": "application/octet-stream",
+            "title": "Answer File"
+          },
+          "retry_failed": {
+            "type": "boolean",
+            "title": "Retry Failed",
+            "default": false
+          },
+          "category_parent_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Category Parent Id"
+          },
+          "category_child_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Category Child Id"
+          }
+        },
+        "type": "object",
+        "required": [
+          "question_file",
+          "answer_file"
+        ],
+        "title": "Body_import_paired_imports_paired_post"
+      },
       "HTTPValidationError": {
         "properties": {
           "detail": {
@@ -287,6 +486,44 @@
           "review": {
             "type": "boolean",
             "title": "Review",
+            "default": false
+          },
+          "exam_category": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Exam Category"
+          },
+          "category_parent_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Category Parent Id"
+          },
+          "category_child_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Category Child Id"
+          },
+          "index_preview": {
+            "type": "boolean",
+            "title": "Index Preview",
             "default": false
           }
         },

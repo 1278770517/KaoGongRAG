@@ -10,7 +10,9 @@ from psycopg_pool import AsyncConnectionPool
 from pydantic import BaseModel, Field, field_validator
 
 from rag_service.assets import asset_path
+from rag_service.categories import CATEGORY_CATALOG, resolve_scope
 from rag_service.config import CorsSettings, Settings
+from rag_service.paired_api import router as paired_router
 from rag_service.providers import Providers
 from rag_service.repository import Repository
 from rag_service.retrieval import public_parent, retrieve
@@ -32,6 +34,9 @@ async def lifespan(app):
             repo = Repository(pool)
             await repo.initialize()
             await providers.initialize()
+            await providers.initialize(
+                collection=settings.milvus_xingce_collection, classified=True
+            )
             app.state.settings = settings
             app.state.repo = repo
             app.state.providers = providers
@@ -41,6 +46,7 @@ async def lifespan(app):
 
 
 app = FastAPI(lifespan=lifespan)
+app.include_router(paired_router)
 # 精确匹配前端 Origin（含协议和端口）；配置在启动时读取，修改后需重启。
 app.add_middleware(
     CORSMiddleware,
@@ -138,6 +144,10 @@ class Search(BaseModel):
     query: str = Field(min_length=1, max_length=2000)
     limit: int = Field(default=10, ge=1, le=50)
     review: bool = False
+    exam_category: str | None = None
+    category_parent_id: str | None = None
+    category_child_id: str | None = None
+    index_preview: bool = False
 
     @field_validator("query")
     @classmethod
@@ -152,6 +162,24 @@ def review_allowed(review):
     """服务端未允许本地审核时，拒绝读取未发布内容的请求。"""
     if review and not app.state.settings.local_review:
         raise HTTPException(403, "Local review disabled")
+
+
+def requested_scope(exam, parent, child, *, index_preview=False, review=False):
+    if not index_preview and exam is None and parent is None and child is None:
+        return None
+    try:
+        scope = resolve_scope(exam, parent, child)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    if index_preview and (not review or scope.exam_category != "gk"):
+        raise HTTPException(422, "invalid_index_preview")
+    return scope
+
+
+@app.get("/categories")
+async def categories():
+    """Return the stable exam, parent and child category tree."""
+    return CATEGORY_CATALOG
 
 
 @app.get("/health")
@@ -172,20 +200,60 @@ async def health():
 
 @app.post("/search")
 async def search(body: Search):
-    """执行混合召回并设置整个请求截止时间；两路均失败时返回 503。"""
+    """混合召回后按配置重排；两路召回均失败时返回 503。"""
     review_allowed(body.review)
+    scope = requested_scope(
+        body.exam_category,
+        body.category_parent_id,
+        body.category_child_id,
+        index_preview=body.index_preview,
+        review=body.review,
+    )
+    settings = app.state.settings
+    timeout = settings.request_timeout
     try:
-        async with asyncio.timeout(app.state.settings.request_timeout):
-            return await retrieve(
-                body.query,
-                app.state.repo,
-                app.state.providers,
-                body.limit,
-                body.review,
-                app.state.settings.request_timeout,
-            )
+        return await retrieve(
+            body.query,
+            app.state.repo,
+            app.state.providers,
+            body.limit,
+            body.review,
+            timeout,
+            deadline=asyncio.get_running_loop().time() + timeout,
+            rerank_timeout=settings.rerank_timeout if settings.rerank_enabled else None,
+            scope=scope,
+            index_preview=body.index_preview,
+        )
     except (RuntimeError, TimeoutError):
         raise HTTPException(503, "Retrieval unavailable")
+
+
+@app.get("/questions/random")
+async def random_questions(
+    limit: int = Query(default=10, ge=1, le=50),
+    review: bool = False,
+    exam_category: str | None = None,
+    category_parent_id: str | None = None,
+    category_child_id: str | None = None,
+):
+    """随机抽取题目，即使在本地审核模式下也仅返回练习字段。"""
+    review_allowed(review)
+    scope = requested_scope(exam_category, category_parent_id, category_child_id)
+    try:
+        async with asyncio.timeout(app.state.settings.request_timeout):
+            rows = await app.state.repo.sample_questions(
+                limit, review=review, **({"scope": scope} if scope else {})
+            )
+    except TimeoutError as exc:
+        raise HTTPException(503, "Question sampling timed out") from exc
+    response = {
+        "results": [
+            public_parent(row, review, include_review_details=False) for row in rows
+        ]
+    }
+    if scope is not None:
+        response["scope"] = scope.as_dict()
+    return response
 
 
 @app.get("/questions/{question_id}")

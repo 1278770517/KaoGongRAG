@@ -1,8 +1,9 @@
-"""检索服务配置：读取 .env，并允许 embedding 显式配置或复用 OCR 凭据。"""
+"""从环境变量和 .env 读取检索服务配置。"""
 
 from pathlib import Path
+from urllib.parse import urlsplit
 
-from pydantic import Field, SecretStr, model_validator
+from pydantic import AnyHttpUrl, Field, SecretStr, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -16,6 +17,8 @@ class CorsSettings(BaseSettings):
         default_factory=lambda: [
             "http://localhost:5173",
             "http://127.0.0.1:5173",
+            "http://localhost:5174",
+            "http://127.0.0.1:5174",
             "http://localhost:3000",
             "http://127.0.0.1:3000",
         ]
@@ -39,10 +42,17 @@ class Settings(BaseSettings):
     )
     embedding_model: str = "text-embedding-v4"
     embedding_dim: int = 1024
+    rerank_enabled: bool = False
+    rerank_model: str = "qwen3-rerank"
+    rerank_timeout: float = Field(default=3, gt=0)
+    rerank_api_url: AnyHttpUrl | None = None
+    rerank_api_key: SecretStr | None = None
     request_timeout: float = Field(default=30, gt=0)
     concurrency: int = Field(default=8, ge=1, le=64)
-    milvus_uri: str = "http://localhost:19530"
+    milvus_uri: str = "http://127.0.0.1:19532"
     milvus_collection: str = "kaogong_service_v1"
+    milvus_xingce_collection: str = "kaogong_xingce_v1"
+    milvus_gk_shadow_collection: str = "kaogong_gk_shadow_v1"
     asset_root: Path = Path("output/rag_assets")
     local_review: bool = False
 
@@ -53,6 +63,31 @@ class Settings(BaseSettings):
         self.embedding_base_url = self.embedding_base_url or self.ocr_base_url
         if not self.embedding_api_key:
             raise ValueError("EMBEDDING_API_KEY or OCR_API_KEY required")
+        if (
+            len(
+                {
+                    self.milvus_collection,
+                    self.milvus_xingce_collection,
+                    self.milvus_gk_shadow_collection,
+                }
+            )
+            != 3
+        ):
+            raise ValueError("Milvus collection names must be distinct")
+        if self.rerank_enabled:
+            if self.rerank_api_url is None:
+                base = urlsplit(self.embedding_base_url)
+                host = base.hostname or ""
+                if base.scheme != "https" or not host.endswith(".aliyuncs.com"):
+                    raise ValueError(
+                        "RERANK_API_URL required for this embedding endpoint"
+                    )
+                self.rerank_api_url = AnyHttpUrl(
+                    f"https://{host}/api/v1/services/rerank/text-rerank/text-rerank"
+                )
+                self.rerank_api_key = self.rerank_api_key or self.embedding_api_key
+            elif not self.rerank_api_key:
+                raise ValueError("RERANK_API_KEY required with RERANK_API_URL")
         return self
 
     @property

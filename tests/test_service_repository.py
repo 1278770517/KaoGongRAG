@@ -8,6 +8,7 @@ import pytest
 from psycopg import sql
 from psycopg_pool import AsyncConnectionPool
 
+from rag_service.categories import resolve_scope
 from rag_service.config import Settings
 from rag_service.repository import Repository
 
@@ -60,6 +61,60 @@ def test_jobs_fence_versions_and_retry():
                     "question_version"
                 ] == 2
                 assert not await repo.hydrate(["one"])
+                assert await repo.sample_questions(10) == []
+                published = dict(p, question_id="published", status="published")
+                unindexed = dict(published, question_id="unindexed")
+                sample_job = await repo.stage([published], [{"chunk_id": "sample"}], [])
+                claimed_sample = await repo.claim(sample_job)
+                await repo.finish(sample_job, claim_token=claimed_sample["claim_token"])
+                await repo.stage([unindexed], [{"chunk_id": "unindexed"}], [])
+
+                assert await repo.sample_questions(10) == [published]
+                sample = await repo.sample_questions(10, review=True)
+                assert sorted(row["question_id"] for row in sample) == [
+                    "one",
+                    "published",
+                ]
+                assert len(await repo.sample_questions(1, review=True)) == 1
+
+                xingce = dict(
+                    published,
+                    question_id="figure",
+                    exam_category="xingce",
+                    category_parent_id="judgment",
+                    category_child_id="figure_reasoning",
+                    stem_image_asset_ids=["stem"],
+                    option_image_refs=[
+                        {"option_id": "A", "image_asset_ids": ["option"]}
+                    ],
+                    explanation_image_asset_ids=["explanation"],
+                )
+                job3 = await repo.stage(
+                    [xingce],
+                    [{"chunk_id": "figure"}],
+                    [
+                        {
+                            "asset_id": asset,
+                            "question_id": "figure",
+                            "page": 1,
+                            "bbox": [],
+                        }
+                        for asset in ("stem", "option", "explanation", "unassigned")
+                    ],
+                )
+                claim = await repo.claim(job3)
+                await repo.finish(job3, claim_token=claim["claim_token"])
+                scope = resolve_scope("xingce", "judgment", "figure_reasoning")
+                assert await repo.hydrate(["published", "figure"], scope=scope) == {
+                    "figure": xingce
+                }
+                assert await repo.sample_questions(10) == [published]
+                assert await repo.sample_questions(10, scope=scope) == [xingce]
+                assert await repo.asset("stem")
+                assert await repo.asset("option")
+                assert not await repo.asset("explanation")
+                assert not await repo.asset("unassigned")
+                assert await repo.asset("explanation", review=True)
             finally:
                 async with pool.connection() as conn:
                     await conn.execute(

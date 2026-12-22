@@ -5,6 +5,14 @@ export interface Question {
   options?: Record<string, string>
   source_pages?: number[]
   image_urls?: string[]
+  stem_image_urls?: string[]
+  grouped_option_image_urls?: string[]
+  grouped_option_image_refs?: { image_urls: string[]; option_ids?: string[] }[]
+  stem?: string
+  option_items?: { option_id: string; label: string; blocks: { type: string; text?: string; url?: string }[] }[]
+  rerank_score?: number
+  explanation?: string
+  explanation_image_urls?: string[]
   score?: number
   answer?: string | null
   raw_text?: string
@@ -52,8 +60,8 @@ export async function request<T>(origin: string, path: string, body?: unknown, t
   try {
     const response = await fetch(new URL(path, origin), {
       method: body === undefined ? 'GET' : 'POST',
-      headers: body === undefined ? undefined : { 'Content-Type': 'application/json' },
-      body: body === undefined ? undefined : JSON.stringify(body), signal: controller.signal,
+      headers: body === undefined || body instanceof FormData ? undefined : { 'Content-Type': 'application/json' },
+      body: body === undefined ? undefined : body instanceof FormData ? body : JSON.stringify(body), signal: controller.signal,
     })
     const payload = parseBody(await response.text())
     if (!response.ok) throw new ApiError(errorText(payload), response.status, payload)

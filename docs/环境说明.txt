@@ -49,3 +49,23 @@ Windows 下若使用 psycopg 异步连接，需关注 SelectorEventLoop 配置�
 验证边界：已完成 Windows 本机依赖解析、安装及 uv pip check。
 跨平台锁文件不等于 Linux 生产运行验证；生产镜像仍须执行安装与服务集成测试。
 更新依赖后应重新锁定、同步、导出并重跑验证。不要手工修改 requirements.txt。
+
+2026-12-14 补充 deepagents 0.7.49（LangChain Deep Agents）。
+uv 为满足依赖约束调整了以下已锁定版本，未使用批量升级选项。
+langchain 1.5.2 -> 1.6.0
+langchain-core 1.8.3 -> 1.9.4
+langchain-protocol 0.0.21 -> 0.0.22
+langgraph 1.2.22 -> 1.3.3
+langgraph-prebuilt 1.1.2 -> 1.1.3
+langgraph-sdk 0.4.14 -> 0.4.17
+langsmith 0.15.0 -> 0.16.12
+tenacity 9.2.1 -> 9.1.4
+其余现有包的锁定版本未变化。新增依赖的精确版本见 uv.lock。
+已更新生产 requirements.txt，通过 uv pip check、uv lock --check。
+create_deep_agent、LangChain、LangGraph/Postgres checkpoint 及现有核心 SDK 导入通过。
+本次验证未调用模型 API，Agent 实际执行及业务流程需另行联调。
+
+已补充 opensandbox 1.3.1 客户端 SDK，新增传递依赖 pyjwt 2.15.1。
+既有依赖版本未变化，已更新生产 requirements.txt。
+Sandbox 导入、uv pip check 和锁文件检查通过。
+本次仅安装客户端，未启动 OpenSandbox 服务、拉取 Docker 镜像或创建沙箱容器。

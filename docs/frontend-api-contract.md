@@ -8,7 +8,7 @@
 - Swagger：`/docs`；OpenAPI：`/openapi.json`。仓库快照见 `docs/openapi.snapshot.json`。
 - 启动：在项目根目录运行 `.venv/Scripts/python.exe -m rag_service.api`。
 - 当前无用户鉴权、分页列表、审核发布管理或 WebSocket/SSE 进度接口。
-- 已配置 CORS，默认允许 `http://localhost:5173`、`http://127.0.0.1:5173`、`http://localhost:3000`、`http://127.0.0.1:3000`。允许 GET/POST 与 Content-Type/Authorization 请求头，不启用跨域 Cookie。也可使用同源开发代理。
+- 已配置 CORS，默认允许 `localhost` 和 `127.0.0.1` 上的 HTTP 端口 `5173`、`5174`、`3000`。允许 GET/POST 与 Content-Type/Authorization 请求头，不启用跨域 Cookie。也可使用同源开发代理。
 - 自定义前端地址在后端 `.env` 配置 JSON 数组，例如 `CORS_ORIGINS=["http://localhost:5174"]`，设置后会替换默认列表；修改后需重启后端。Origin 不包含页面路径或结尾 `/`。前端无需添加任何 Access-Control-Allow-* 请求头，不使用 `credentials: "include"`。
 - 本机绝对路径仅用于第二步导入参数，不是浏览器可以直接访问的资源 URL。
 - 不要把数据库密码、百炼密钥或 `.env` 内容放进前端。
@@ -19,7 +19,10 @@
 |---|---|---|
 | POST | `/imports/pdf` | 上传 PDF，等待 OCR 完成，返回解析目录 |
 | POST | `/imports/markdown` | 按解析路径分块、索引并验证 |
+| POST | `/imports/paired` | 上传题册和答案册，配对、切分并索引 |
+| GET | `/categories` | 获取考试域与父子分类目录 |
 | POST | `/search` | dense/BM25 召回与父题排名融合 |
+| GET | `/questions/random` | 随机抽取练习题 |
 | GET | `/questions/{question_id}` | 按 ID 获取父题 |
 | GET | `/assets/{asset_id}` | 读取关联图片 PNG |
 | GET | `/health` | SQL 与 Milvus 健康检查 |
@@ -123,6 +126,8 @@ parents/chunks/assets 为本批解析的题目、分块、图片关联数量，�
 
 ## 三、检索
 
+双册导入字段、统一题目结构、分类筛选和公基预览方式见 [分类题库和导入方式](classified-question-bank.md)。
+
 `POST /search`，JSON：
 
 ```json
@@ -160,11 +165,15 @@ parents/chunks/assets 为本批解析的题目、分块、图片关联数量，�
 
 question_id 是不透明ID，不要用题号 number 替代。question_version 当前是JSON整数，可能超过JavaScript安全整数范围；前端不能用它做精确运算/版本判断，精确比较由后端完成，后续若需要前端精确使用应先修改后端为字符串契约。
 
-score 为父题排名融合分，不是相似度概率/正确率，不能显示成百分比。results 已排序，可能少于limit或为空；目前无分页、总数和相似度阈值参数。dense近邻可能返回弱相关结果，非空不代表有确切答案。
+`score` 始终为父题的 RRF 融合分。服务端启用重排并评分成功时，题目会额外返回 `rerank_score`，表示本次查询内的模型相关性分。前端按 `results` 返回顺序展示即可。`results` 可能少于 `limit` 或为空，目前无分页、总数和相似度阈值参数。
 
-degraded 中的 `dense` / `sparse` 表示对应路失败，另一条路仍正常；空数组代表没有检测到单路异常。两路都失败返回503。服务端请求截止默认30秒。
+`degraded` 中的 `dense` / `sparse` 表示对应召回路失败。`rerank` 表示模型重排失败或超时，本次使用 RRF 排序。两路召回都失败时返回 503。服务端请求截止时间默认 30 秒。
 
-## 四、题目详情与图片
+## 四、随机抽题、题目详情与图片
+
+`GET /questions/random?limit=5` 从 PostgreSQL 抽取已索引且已发布的题目。`limit` 默认为 10，取值 1–50。一次请求内题目不会重复，题库不足时返回实际题量，零题时返回 `{"results":[]}`。
+
+响应为 `{"results":[...]}`，每道题包含与普通检索结果相同的题干字段及图片 URL，省略 `score`、答案和解析。设置 `review=true` 并在后端开启 `LOCAL_REVIEW=true` 可以抽取已索引的未审核题，练习响应仍隐藏答案和解析。返回的图片 URL 已带审核参数。服务端未开启本地审核时返回 403。
 
 - `GET /questions/{question_id}?review=true`：返回与检索项相同的父题结构，但没有score；不调用向量检索。
 - `GET /assets/{asset_id}?review=true`：成功返回 `image/png` 二进制，可直接作为 img.src。
@@ -199,4 +208,4 @@ FastAPI校验示例：`{"detail":[{"type":"json_invalid","loc":["body",15],"msg"
 选择PDF和结束页 → 上传并等待 → 校验manifest.status → 保存directory → 用户确认入库 → 提交/imports/markdown → 校验status → 搜索/查看题目 → 使用image_urls展示图片。
 
 上传中、OCR等待、入库中、失败、部分页失败、检索降级、无结果应分别显示；没有服务端页级实时进度，不展示虚构百分比。
-当前不包含随机练习、提交作答、自动判题、错题本、聊天流式回答或审核发布接口，前端不要按规划假设这些接口已存在。
+随机抽题可以直接用于练习页面。练习会话、提交作答、自动判题、错题本、聊天流式回答和审核发布接口仍在规划中。

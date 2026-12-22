@@ -1,6 +1,19 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { ApiError, assetUrl, canIndex, errorText, missingOptions, normalizeOrigin, request } from '../src/lib/api.ts'
+import { pairedForm } from '../src/lib/paired.ts'
+
+test('paired classification includes selected parent and child, omits empty child', () => {
+  const file = new File(['%PDF-test'], 'book.pdf')
+  const verbal = pairedForm(file, file, false, { category_parent_id: 'verbal', category_child_id: 'logical_cloze' })
+  assert.equal(verbal.get('category_parent_id'), 'verbal')
+  assert.equal(verbal.get('category_child_id'), 'logical_cloze')
+  assert.equal(verbal.get('retry_failed'), 'false')
+  const data = pairedForm(file, file, true, { category_parent_id: 'data_analysis' })
+  assert.equal(data.has('category_child_id'), false)
+  assert.equal(data.get('retry_failed'), 'true')
+  assert.throws(() => pairedForm(file, file, false, {}), /选择行测分类/)
+})
 
 test('only full OCR completion with directory enables indexing', () => {
   for (const status of ['partial_failure', 'failed', 'running', 'pending']) assert.equal(canIndex({ directory: 'output/x', manifest: { status } }), false)
@@ -42,5 +55,25 @@ test('request timeout reports uncertain server state instead of success', async 
   try {
     globalThis.fetch = (_url, init) => new Promise((_resolve, reject) => init.signal.addEventListener('abort', () => reject(new Error('aborted'))))
     await assert.rejects(request('http://localhost:8000', '/search', {}, 5), /服务端可能仍在处理/)
+  } finally { globalThis.fetch = original }
+})
+
+test('paired upload uses multipart fields without overriding browser boundary', async () => {
+  const original = globalThis.fetch
+  try {
+    const form = new FormData()
+    form.append('question_file', new File(['%PDF-test'], 'questions.pdf'))
+    form.append('answer_file', new File(['%PDF-test'], 'answers.pdf'))
+    form.append('retry_failed', 'false')
+    globalThis.fetch = async (_url, init) => {
+      assert.equal(init.headers, undefined)
+      assert.equal(init.body, form)
+      assert.equal(init.body.get('question_file').name, 'questions.pdf')
+      assert.equal(init.body.get('answer_file').name, 'answers.pdf')
+      return new Response(JSON.stringify({ status: 'needs_review', issues: ['unmatched'] }))
+    }
+    const result = await request('http://localhost:8000', '/imports/paired', form)
+    assert.equal(result.status, 'needs_review')
+    assert.deepEqual(result.issues, ['unmatched'])
   } finally { globalThis.fetch = original }
 })
